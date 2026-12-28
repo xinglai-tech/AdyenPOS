@@ -2202,6 +2202,18 @@ app.post('/api/refund', async (req, res) => {
 
   const refundHeader = makeHeader('Reversal');
 
+  // Filed under the logged-in operator and shift, like a payment. A full reversal
+  // otherwise carries no SaleData at all, and SaleData is not valid without its
+  // SaleTransactionID, so one is supplied here when the builder did not need one.
+  const shift = shiftSaleData(refundHeader.POIID);
+  if (Object.keys(shift).length) {
+    reversalRequest.SaleData = {
+      SaleTransactionID: reversalRequest.SaleData?.SaleTransactionID
+        || { TransactionID: uuidv4(), TimeStamp: new Date().toISOString() },
+      ...shift
+    };
+  }
+
   const payload = {
     SaleToPOIRequest: {
       MessageHeader: refundHeader,
