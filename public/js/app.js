@@ -344,6 +344,13 @@ function setupSSE() {
     renderTerminals();
   });
 
+  // Which terminals have an operator logged in. Sent whole, like the terminal list,
+  // so a second till on the same server shows the same banner.
+  es.addEventListener('loginUpdate', (e) => {
+    state.config.logins = JSON.parse(e.data);
+    renderShiftBanner();
+  });
+
   // User activity presence
   const $actBanner = document.getElementById('activity-banner');
   const $actText = document.getElementById('activity-banner-text');
@@ -1103,6 +1110,7 @@ function renderTerminals() {
     $terminalList.innerHTML = '<div class="terminal-empty">No terminals added</div>';
     state.config.poiId = '';
     state.terminalOnline = false;
+    renderShiftBanner();
     renderProducts();
     renderOrders();
     return;
@@ -1170,6 +1178,7 @@ function renderTerminals() {
   // greying out the till; afterwards the check is the only source of truth. The
   // previous `!!active` here silently re-enabled a terminal known to be offline.
   state.terminalOnline = checked ? online : true;
+  renderShiftBanner();
   renderProducts();
   renderOrders();
 }
@@ -1215,6 +1224,310 @@ async function deleteTerminal(poiId) {
     showToast(`Removed ${poiId}`, 'info');
   } catch (err) {
     showToast(`Delete failed: ${err.message}`, 'error');
+  }
+}
+
+// ====================== Shift: login, totals, reconciliation ======================
+// The terminal stamps the operator and shift from the last login on every
+// transaction, and only answers a totals or reconciliation request while a login is
+// in effect. The server remembers what it last told each terminal; that is what the
+// banner shows, and what decides whether Logoff, Get totals and Reconcile can be
+// pressed. It is not asked of the terminal: after a server restart the terminal is
+// still logged in and this page does not know, so those three stay disabled until
+// someone logs in again, which is always possible and puts the two back in step.
+const $shiftBanner          = document.getElementById('shift-banner');
+const $shiftLoginModal      = document.getElementById('shift-login-modal');
+const $shiftLoginTerminal   = document.getElementById('shift-login-terminal');
+const $shiftLoginShift      = document.getElementById('shift-login-shift');
+const $shiftLoginOperator   = document.getElementById('shift-login-operator');
+const $shiftLoginResult     = document.getElementById('shift-login-result');
+const $btnShiftLogin        = document.getElementById('btn-shift-login');
+const $btnShiftLoginOk      = document.getElementById('btn-shift-login-confirm');
+const $btnShiftLoginCancel  = document.getElementById('btn-shift-login-cancel');
+const $btnShiftLogoff       = document.getElementById('btn-shift-logoff');
+const $shiftTotalsModal     = document.getElementById('shift-totals-modal');
+const $shiftTotalsOperator  = document.getElementById('shift-totals-operator');
+const $shiftTotalsResult    = document.getElementById('shift-totals-result');
+const $shiftTotalsBody      = document.getElementById('shift-totals-body');
+const $btnShiftTotals       = document.getElementById('btn-shift-totals');
+const $btnShiftTotalsOk     = document.getElementById('btn-shift-totals-confirm');
+const $btnShiftTotalsClose  = document.getElementById('btn-shift-totals-close');
+const $shiftReconcileModal  = document.getElementById('shift-reconcile-modal');
+const $shiftReconcileHint   = document.getElementById('shift-reconcile-hint');
+const $shiftReconcileResult = document.getElementById('shift-reconcile-result');
+const $shiftReconcileBody   = document.getElementById('shift-reconcile-body');
+const $btnShiftReconcile    = document.getElementById('btn-shift-reconcile');
+const $btnShiftReconcileOk  = document.getElementById('btn-shift-reconcile-confirm');
+const $btnShiftReconcileCancel = document.getElementById('btn-shift-reconcile-cancel');
+const $btnShiftReconcileClose  = document.getElementById('btn-shift-reconcile-close');
+
+let _shiftLogoffBusy = false;
+
+function activeLogin() {
+  return (state.config.logins || {})[state.config.poiId] || null;
+}
+
+// The banner follows the active terminal: a login belongs to a device, so switching
+// the picker to one nobody has logged in on takes the banner down again.
+function renderShiftBanner() {
+  const login = activeLogin();
+  $shiftBanner.classList.toggle('hidden', !login);
+  // The one place these three are enabled or disabled, so a request in flight
+  // cannot hand a button back after the login it depended on has gone.
+  [$btnShiftLogoff, $btnShiftTotals, $btnShiftReconcile].forEach($btn => {
+    $btn.disabled = !login || _shiftLogoffBusy;
+    $btn.title = login ? '' : 'Log in to the terminal first';
+  });
+  if (!login) return;
+
+  const parts = [`Logged in on ${terminalModelInfo(state.config.poiId).title}`];
+  if (login.operatorId) parts.push(`Operator ${login.operatorId}`);
+  if (login.shiftNumber) parts.push(`Shift ${login.shiftNumber}`);
+  const since = new Date(login.loggedInAt);
+  if (!Number.isNaN(since.getTime())) {
+    parts.push(`since ${since.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  }
+  $shiftBanner.textContent = parts.join(' · ');
+}
+
+function setShiftResult($el, text, type) {
+  $el.textContent = text || '';
+  $el.className = `refund-result ${type || ''}`;
+  $el.classList.toggle('hidden', !text);
+}
+
+async function shiftPost(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
+  });
+  return { ok: res.ok, data: await res.json() };
+}
+
+function requireTerminal() {
+  if (state.config.poiId) return true;
+  showToast('No terminal is selected', 'warning');
+  return false;
+}
+
+// ---- Login ----
+const randomDigits = n => String(Math.floor(Math.random() * 10 ** n)).padStart(n, '0');
+
+function openShiftLogin() {
+  if (!requireTerminal()) return;
+  // Fresh values on every open, so a demo login never collides with the last one.
+  $shiftLoginShift.value = String(1 + Math.floor(Math.random() * 999));
+  $shiftLoginOperator.value = `OP-${randomDigits(4)}`;
+  $shiftLoginTerminal.textContent = `Terminal: ${terminalModelInfo(state.config.poiId).title}`;
+  setShiftResult($shiftLoginResult, '');
+  $btnShiftLoginOk.disabled = false;
+  $shiftLoginModal.classList.remove('hidden');
+  $shiftLoginShift.focus();
+  $shiftLoginShift.select();
+}
+
+function closeShiftLogin() {
+  $shiftLoginModal.classList.add('hidden');
+}
+
+async function submitShiftLogin() {
+  if ($btnShiftLoginOk.disabled) return;
+  $btnShiftLoginOk.disabled = true;
+  setShiftResult($shiftLoginResult, 'Logging in…', 'processing');
+  try {
+    const { ok, data } = await shiftPost('/api/terminal/login', {
+      shiftNumber: $shiftLoginShift.value,
+      operatorId: $shiftLoginOperator.value
+    });
+    showApiResponse('Login', data.adyenResponse || data);
+    if (!ok) {
+      setShiftResult($shiftLoginResult, data.error || 'Login failed', 'error');
+      return;
+    }
+    // Set here as well as by the SSE event, so the banner does not wait on it.
+    state.config.logins = { ...(state.config.logins || {}), [data.poiId]: data.login };
+    renderShiftBanner();
+    closeShiftLogin();
+    showToast('Logged in to the terminal', 'success');
+  } catch (err) {
+    setShiftResult($shiftLoginResult, `Login failed: ${err.message}`, 'error');
+  } finally {
+    $btnShiftLoginOk.disabled = false;
+  }
+}
+
+// ---- Logoff ----
+async function shiftLogoff() {
+  if (!requireTerminal()) return;
+  _shiftLogoffBusy = true;
+  renderShiftBanner();
+  try {
+    const { ok, data } = await shiftPost('/api/terminal/logout');
+    showApiResponse('Logout', data.adyenResponse || data);
+    if (!ok) {
+      showRequestError(data, 'Logout failed');
+      return;
+    }
+    const logins = { ...(state.config.logins || {}) };
+    delete logins[data.poiId];
+    state.config.logins = logins;
+    renderShiftBanner();
+    showToast('Logged off from the terminal', 'info');
+  } catch (err) {
+    showToast(`Logout failed: ${err.message}`, 'error');
+  } finally {
+    _shiftLogoffBusy = false;
+    renderShiftBanner();
+  }
+}
+
+// ---- Totals, shared by Get totals and Reconcile ----
+function totalsRow(label, value) {
+  return `<div class="order-detail-row"><dt>${label}</dt><dd>${value}</dd></div>`;
+}
+
+function totalsLine(type, count, currency, amount) {
+  return totalsRow(
+    `${escapeHtml(type)} <span class="totals-count">× ${escapeHtml(count)}</span>`,
+    `${escapeHtml(currency)} ${(Number(amount) || 0).toFixed(2)}`
+  );
+}
+
+// The figure per currency and transaction type first, because that is the question
+// being asked; then the terminal's own grouping, for whoever has to find a mismatch.
+function renderTotals($el, data, emptyText) {
+  const groups = data.totals || [];
+  const period = data.poiReconciliationId
+    ? `<div class="totals-period">Reconciliation period ${escapeHtml(data.poiReconciliationId)}</div>`
+    : '';
+
+  if (groups.length === 0) {
+    $el.innerHTML = `${period}<div class="totals-empty">${escapeHtml(emptyText)}</div>`;
+    $el.classList.remove('hidden');
+    return;
+  }
+
+  const summary = (data.summary || [])
+    .map(s => totalsLine(s.transactionType, s.count, s.currency, s.amount)).join('');
+
+  const breakdown = groups.map(g => {
+    const title = [g.CardBrand, g.PaymentInstrumentType].filter(Boolean).join(' · ') || 'Payments';
+    const who = [
+      g.OperatorID ? `Operator ${g.OperatorID}` : '',
+      g.ShiftNumber ? `Shift ${g.ShiftNumber}` : ''
+    ].filter(Boolean).join(' · ');
+    const lines = (g.PaymentTotals || [])
+      .map(l => totalsLine(l.TransactionType || 'Unknown', l.TransactionCount ?? 0, g.PaymentCurrency || '', l.TransactionAmount)).join('');
+    return `
+      <div class="totals-section">
+        <div class="totals-group-head">
+          <span class="totals-group-title">${escapeHtml(title)}</span>
+          ${who ? `<span class="totals-group-who">${escapeHtml(who)}</span>` : ''}
+        </div>
+        <dl>${lines}</dl>
+      </div>`;
+  }).join('');
+
+  $el.innerHTML = `
+    ${period}
+    <div class="totals-section">
+      <div class="order-detail-label">Total</div>
+      <dl class="totals-summary">${summary}</dl>
+    </div>
+    <div class="order-detail-label">Breakdown</div>
+    ${breakdown}`;
+  $el.classList.remove('hidden');
+}
+
+// ---- Get totals ----
+function openShiftTotals() {
+  if (!requireTerminal()) return;
+  $shiftTotalsOperator.value = activeLogin()?.operatorId || '';
+  setShiftResult($shiftTotalsResult, '');
+  $shiftTotalsBody.classList.add('hidden');
+  $shiftTotalsBody.innerHTML = '';
+  $btnShiftTotalsOk.disabled = false;
+  $shiftTotalsModal.classList.remove('hidden');
+  $shiftTotalsOperator.focus();
+}
+
+function closeShiftTotals() {
+  $shiftTotalsModal.classList.add('hidden');
+}
+
+async function submitShiftTotals() {
+  if ($btnShiftTotalsOk.disabled) return;
+  $btnShiftTotalsOk.disabled = true;
+  $shiftTotalsBody.classList.add('hidden');
+  setShiftResult($shiftTotalsResult, 'Asking the terminal…', 'processing');
+  try {
+    const { ok, data } = await shiftPost('/api/terminal/totals', { operatorId: $shiftTotalsOperator.value });
+    showApiResponse('Get totals', data.adyenResponse || data);
+    if (!ok) {
+      setShiftResult($shiftTotalsResult, data.error || 'Get totals failed', 'error');
+      return;
+    }
+    setShiftResult($shiftTotalsResult, '');
+    renderTotals($shiftTotalsBody, data, data.operatorId
+      ? `No transactions for operator ${data.operatorId} in this period.`
+      : 'No transactions in this period.');
+  } catch (err) {
+    setShiftResult($shiftTotalsResult, `Get totals failed: ${err.message}`, 'error');
+  } finally {
+    $btnShiftTotalsOk.disabled = false;
+  }
+}
+
+// ---- Reconcile ----
+// mode: 'confirm' | 'processing' | 'done'
+function setReconcileState(mode) {
+  $btnShiftReconcileOk.classList.toggle('hidden', mode === 'done');
+  $btnShiftReconcileCancel.classList.toggle('hidden', mode === 'done');
+  $btnShiftReconcileClose.classList.toggle('hidden', mode !== 'done');
+  $btnShiftReconcileOk.disabled = mode !== 'confirm';
+  $btnShiftReconcileCancel.disabled = mode !== 'confirm';
+}
+
+// Closing a period cannot be undone, and this button sits in a grid of ones that
+// are harmless to press, so the dialog asks before anything is sent.
+function openShiftReconcile() {
+  if (!requireTerminal()) return;
+  $shiftReconcileHint.textContent =
+    `This closes the current reconciliation period on ${terminalModelInfo(state.config.poiId).title}, `
+    + 'shows its totals and starts a new period. It cannot be undone.';
+  $shiftReconcileHint.classList.remove('hidden');
+  setShiftResult($shiftReconcileResult, '');
+  $shiftReconcileBody.classList.add('hidden');
+  $shiftReconcileBody.innerHTML = '';
+  setReconcileState('confirm');
+  $shiftReconcileModal.classList.remove('hidden');
+}
+
+function closeShiftReconcile() {
+  $shiftReconcileModal.classList.add('hidden');
+}
+
+async function submitShiftReconcile() {
+  setReconcileState('processing');
+  setShiftResult($shiftReconcileResult, 'Closing the period…', 'processing');
+  try {
+    const { ok, data } = await shiftPost('/api/terminal/reconcile');
+    showApiResponse('Reconciliation', data.adyenResponse || data);
+    if (!ok) {
+      setShiftResult($shiftReconcileResult, data.error || 'Reconciliation failed', 'error');
+      return;
+    }
+    $shiftReconcileHint.classList.add('hidden');
+    setShiftResult($shiftReconcileResult, 'Period closed. A new reconciliation period has started.', 'success');
+    renderTotals($shiftReconcileBody, data, 'No transactions in the period that was closed.');
+  } catch (err) {
+    setShiftResult($shiftReconcileResult, `Reconciliation failed: ${err.message}`, 'error');
+  } finally {
+    // Not back to 'confirm' after a failure: a timeout leaves it unknown whether
+    // the period was closed, and a second press would then close the new, empty
+    // one. Reopening the dialog is the deliberate way to try again.
+    setReconcileState('done');
   }
 }
 
@@ -3092,6 +3405,21 @@ function bindEvents() {
   $btnUserdataClose.addEventListener('click', closeUserDataModal);
   $btnUserdataAdd.addEventListener('click', addMember);
   $btnUserdataSave.addEventListener('click', saveMembers);
+  $btnShiftLogin.addEventListener('click', openShiftLogin);
+  $btnShiftLoginOk.addEventListener('click', submitShiftLogin);
+  $btnShiftLoginCancel.addEventListener('click', closeShiftLogin);
+  [$shiftLoginShift, $shiftLoginOperator].forEach($input => {
+    $input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitShiftLogin(); });
+  });
+  $btnShiftLogoff.addEventListener('click', shiftLogoff);
+  $btnShiftTotals.addEventListener('click', openShiftTotals);
+  $btnShiftTotalsOk.addEventListener('click', submitShiftTotals);
+  $btnShiftTotalsClose.addEventListener('click', closeShiftTotals);
+  $shiftTotalsOperator.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitShiftTotals(); });
+  $btnShiftReconcile.addEventListener('click', openShiftReconcile);
+  $btnShiftReconcileOk.addEventListener('click', submitShiftReconcile);
+  $btnShiftReconcileCancel.addEventListener('click', closeShiftReconcile);
+  $btnShiftReconcileClose.addEventListener('click', closeShiftReconcile);
   $btnClearOrders.addEventListener('click', clearOrders);
   $orderSearch.addEventListener('input', () => renderOrders());
 

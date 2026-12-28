@@ -13,6 +13,8 @@ const { readInputResult, readEnableServiceResult } = require('./nexoParse');
 const orderStore = require('./orderStore');
 const { planCancel, DEFAULT_DISPATCH_WAIT_MS } = require('./cancelPolicy');
 const { REFUNDABLE_STATUSES, ttpRefundBlock, buildReversalRequest } = require('./ttpRefundPolicy');
+const { summariseTotals, describeServiceFailure } = require('./terminalTotals');
+const { version: APP_VERSION } = require('./package.json');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -592,6 +594,7 @@ app.get('/api/config', (req, res) => {
   res.json({
     poiId: getActivePoiId(),
     terminals,
+    logins: Object.fromEntries(terminalLogins),
     saleId: process.env.ADYEN_SALE_ID || 'POSWebApp',
     merchantAccount: process.env.ADYEN_MERCHANT_ACCOUNT || '',
     printerModels: PRINTER_MODEL_PREFIXES,
@@ -705,6 +708,149 @@ app.post('/api/terminals', async (req, res) => {
     res.json(await fetchConnectedTerminals({ force: !background, silent: background }));
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// --------------- API: Shift — login, logout, totals, reconciliation ---------------
+// The terminal keeps the operator and shift from the last LoginRequest and stamps
+// them on every transaction until the next login or a logout; GetTotals and
+// Reconciliation are only answered while one is in effect.
+//
+// The terminal is the one that knows whether it is logged in, and there is no
+// request that asks it. What is kept here is what this server last told it, so the
+// page can say who is logged in without anyone having to remember. Held in memory
+// like the terminal list: after a restart the terminal is still logged in and this
+// map is empty, and logging in again puts the two back in step.
+const terminalLogins = new Map(); // poiId -> { operatorId, shiftNumber, loggedInAt }
+
+// Nobody is at the terminal for any of these, but a reconciliation closes a period
+// and can take the device longer than a status lookup does. A timeout there leaves
+// it unknown whether the period was closed, so it gets more room than the rest.
+const RECONCILIATION_TIMEOUT_MS = Math.max(ADYEN_UNATTENDED_TIMEOUT_MS, 30000);
+
+// Free text the operator types, sent to the terminal and echoed back in every
+// totals line. Trimmed and capped so a paste accident cannot become a request the
+// terminal rejects for its size.
+const cleanShiftField = value => String(value ?? '').trim().slice(0, 50);
+
+// One shift request to the active terminal. Resolves to { poiId, data, response,
+// failure }, where failure is '' on success -- these four differ in their bodies
+// and in what they do with a success, not in how they are sent or refused.
+async function shiftRequest(category, body, label, timeoutMs = ADYEN_UNATTENDED_TIMEOUT_MS) {
+  const header = makeHeader(category);
+  const data = await adyenRequest('https://terminal-api-test.adyen.com/sync', {
+    SaleToPOIRequest: { MessageHeader: header, [`${category}Request`]: body }
+  }, { timeoutMs, label });
+  const responseKey = `${category}Response`;
+  return {
+    poiId: header.POIID,
+    data,
+    response: data?.SaleToPOIResponse?.[responseKey],
+    failure: describeServiceFailure(data, responseKey)
+  };
+}
+
+function shiftError(res, err) {
+  res.status(500).json({ error: err.message, code: err.code });
+}
+
+app.post('/api/terminal/login', async (req, res) => {
+  if (!getActivePoiId()) return res.status(400).json({ error: 'No terminal is selected' });
+  const operatorId = cleanShiftField(req.body?.operatorId);
+  const shiftNumber = cleanShiftField(req.body?.shiftNumber);
+
+  try {
+    const { poiId, data, response, failure } = await shiftRequest('Login', {
+      DateTime: new Date().toISOString(),
+      SaleSoftware: {
+        ManufacturerID: 'POSWebApp',
+        ApplicationName: 'POSWebApp',
+        SoftwareVersion: APP_VERSION,
+        CertificationCode: ''
+      },
+      OperatorLanguage: 'en',
+      // Both are optional to the terminal. Left out rather than sent empty, so a
+      // blank field logs in without an operator instead of with one named ''.
+      ...(operatorId ? { OperatorID: operatorId } : {}),
+      ...(shiftNumber ? { ShiftNumber: shiftNumber } : {})
+    }, 'Login');
+    if (failure) return res.status(400).json({ error: `Login failed: ${failure}`, adyenResponse: data });
+
+    const login = { operatorId, shiftNumber, loggedInAt: new Date().toISOString() };
+    terminalLogins.set(poiId, login);
+    broadcastSSE('loginUpdate', Object.fromEntries(terminalLogins));
+    res.json({
+      poiId,
+      login,
+      globalStatus: response?.POISystemData?.POIStatus?.GlobalStatus || '',
+      adyenResponse: data
+    });
+  } catch (err) {
+    shiftError(res, err);
+  }
+});
+
+app.post('/api/terminal/logout', async (_req, res) => {
+  if (!getActivePoiId()) return res.status(400).json({ error: 'No terminal is selected' });
+  try {
+    const { poiId, data, failure } = await shiftRequest('Logout', {}, 'Logout');
+    if (failure) return res.status(400).json({ error: `Logout failed: ${failure}`, adyenResponse: data });
+
+    terminalLogins.delete(poiId);
+    broadcastSSE('loginUpdate', Object.fromEntries(terminalLogins));
+    res.json({ poiId, adyenResponse: data });
+  } catch (err) {
+    shiftError(res, err);
+  }
+});
+
+// Totals of the current period, without closing it. Always broken down by operator
+// and shift; an operator ID narrows the answer to that operator's transactions.
+app.post('/api/terminal/totals', async (req, res) => {
+  if (!getActivePoiId()) return res.status(400).json({ error: 'No terminal is selected' });
+  const operatorId = cleanShiftField(req.body?.operatorId);
+
+  try {
+    const { poiId, data, response, failure } = await shiftRequest('GetTotals', {
+      TotalDetails: ['OperatorID', 'ShiftNumber'],
+      ...(operatorId ? { TotalFilter: { OperatorID: operatorId } } : {})
+    }, 'Get totals');
+    if (failure) return res.status(400).json({ error: `Get totals failed: ${failure}`, adyenResponse: data });
+
+    const totals = response?.TransactionTotals || [];
+    res.json({
+      poiId,
+      operatorId,
+      poiReconciliationId: response?.POIReconciliationID || '',
+      totals,
+      summary: summariseTotals(totals),
+      adyenResponse: data
+    });
+  } catch (err) {
+    shiftError(res, err);
+  }
+});
+
+// SaleReconciliation: the terminal reports the totals of the current period and
+// starts a new one. There is no undoing it, which is why the page asks first.
+app.post('/api/terminal/reconcile', async (_req, res) => {
+  if (!getActivePoiId()) return res.status(400).json({ error: 'No terminal is selected' });
+  try {
+    const { poiId, data, response, failure } = await shiftRequest('Reconciliation', {
+      ReconciliationType: 'SaleReconciliation'
+    }, 'Reconciliation', RECONCILIATION_TIMEOUT_MS);
+    if (failure) return res.status(400).json({ error: `Reconciliation failed: ${failure}`, adyenResponse: data });
+
+    const totals = response?.TransactionTotals || [];
+    res.json({
+      poiId,
+      poiReconciliationId: response?.POIReconciliationID || '',
+      totals,
+      summary: summariseTotals(totals),
+      adyenResponse: data
+    });
+  } catch (err) {
+    shiftError(res, err);
   }
 });
 

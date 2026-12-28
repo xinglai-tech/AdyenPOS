@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pos-v155';
+const CACHE_NAME = 'pos-v157';
 const PRECACHE = ['/', '/css/style.css', '/js/app.js', '/manifest.json'];
 
 self.addEventListener('install', (e) => {

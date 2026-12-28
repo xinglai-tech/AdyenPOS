@@ -1995,6 +1995,56 @@ html, body {
 .refund-result.error { background: rgba(255,59,48,.12); color: var(--danger-ink); }
 .refund-result.processing { background: rgba(0,113,227,.08); color: var(--primary-ink); }
 
+/* ============ Shift: login banner and totals ============ */
+/* In the flow rather than fixed like the activity banner: this one stays up for a
+   whole shift, so it has to take its own row instead of covering the one below. */
+.shift-banner {
+  flex-shrink: 0;
+  padding: 6px 24px;
+  font-size: .78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--success-ink);
+  background: rgba(52,199,89,.12);
+  border-bottom: 1px solid rgba(52,199,89,.2);
+}
+/* The dialog centres its text; a label above a left-aligned field should not be. */
+.shift-field { text-align: left; }
+.totals-body {
+  text-align: left;
+  margin-top: 12px;
+  /* A busy period lists one block per card brand, operator and shift. The dialog
+     keeps its buttons on screen and this scrolls instead. */
+  max-height: 44vh;
+  overflow-y: auto;
+}
+.totals-body dl { margin: 0; }
+.totals-section { margin-bottom: 14px; }
+.totals-section:last-child { margin-bottom: 0; }
+.totals-period,
+.totals-empty,
+.totals-group-who {
+  font-size: var(--fs-fine);
+  color: var(--text-light);
+  font-variant-numeric: tabular-nums;
+}
+.totals-period { margin-bottom: 10px; }
+.totals-empty { font-size: var(--fs-caption); padding: 6px 0; }
+.totals-summary dd { font-weight: 600; }
+.totals-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.totals-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.totals-group-title {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--text);
+}
+
 /* ============ Payment Method Modal ============ */
 .modal-paymethod { max-width: 270px; padding: 26px 18px; }
 .paymethod-grid {

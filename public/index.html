@@ -37,6 +37,8 @@
 
     <!-- ==================== RIGHT PANEL: Main ==================== -->
     <main id="main-panel">
+      <!-- Stays up for as long as an operator is logged in on the active terminal. -->
+      <div id="shift-banner" class="shift-banner hidden" role="status"></div>
       <div id="main-content">
         <!-- Left: Products + Settings + Cart -->
         <div id="left-col">
@@ -61,6 +63,11 @@
                   <button id="btn-toggle-log" class="btn btn-outline settings-btn"><i data-lucide="terminal"></i>API log</button>
                   <button id="btn-receipt-open" class="btn btn-outline settings-btn"><i data-lucide="receipt-text"></i>Receipt</button>
                   <button id="btn-loyalty-open" class="btn btn-outline settings-btn"><i data-lucide="badge-percent"></i>Loyalty</button>
+                  <!-- Shift: operator login and the terminal's reconciliation totals -->
+                  <button id="btn-shift-login" class="btn btn-outline settings-btn"><i data-lucide="log-in"></i>Login</button>
+                  <button id="btn-shift-logoff" class="btn btn-outline settings-btn"><i data-lucide="log-out"></i>Logoff</button>
+                  <button id="btn-shift-totals" class="btn btn-outline settings-btn"><i data-lucide="sigma"></i>Get totals</button>
+                  <button id="btn-shift-reconcile" class="btn btn-outline settings-btn"><i data-lucide="scale"></i>Reconcile</button>
                 </div>
                 <!-- Payment Mode -->
                 <div class="settings-group settings-mode">
@@ -273,6 +280,60 @@
         <button id="btn-loyalty-pay" class="btn btn-primary btn-action hidden">Pay full amount</button>
         <button id="btn-loyalty-cancel" class="btn btn-danger btn-action hidden">Cancel on terminal</button>
         <button id="btn-loyalty-close" class="btn btn-outline btn-action">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Shift: Login Modal ==================== -->
+  <div id="shift-login-modal" class="overlay hidden">
+    <div class="overlay-content modal-sm">
+      <h3 class="overlay-title">Terminal login</h3>
+      <p id="shift-login-terminal" class="receipt-hint"></p>
+      <div class="ttp-field shift-field">
+        <label for="shift-login-shift" class="ttp-field-label">Shift number</label>
+        <input type="text" id="shift-login-shift" class="ttp-input" maxlength="50" autocomplete="off" />
+      </div>
+      <div class="ttp-field shift-field">
+        <label for="shift-login-operator" class="ttp-field-label">Operator ID</label>
+        <input type="text" id="shift-login-operator" class="ttp-input" maxlength="50" autocomplete="off" />
+      </div>
+      <div id="shift-login-result" class="refund-result hidden"></div>
+      <div class="overlay-actions">
+        <button id="btn-shift-login-confirm" class="btn btn-primary btn-action">Login</button>
+        <button id="btn-shift-login-cancel" class="btn btn-outline btn-action">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Shift: Get Totals Modal ==================== -->
+  <div id="shift-totals-modal" class="overlay hidden">
+    <div class="overlay-content modal-sm">
+      <h3 class="overlay-title">Totals</h3>
+      <p class="receipt-hint">Totals of the current reconciliation period. The period stays open.</p>
+      <div class="ttp-field shift-field">
+        <label for="shift-totals-operator" class="ttp-field-label">Operator ID</label>
+        <input type="text" id="shift-totals-operator" class="ttp-input" maxlength="50" placeholder="All operators" autocomplete="off" />
+      </div>
+      <div id="shift-totals-result" class="refund-result hidden"></div>
+      <div id="shift-totals-body" class="totals-body hidden"></div>
+      <div class="overlay-actions">
+        <button id="btn-shift-totals-confirm" class="btn btn-primary btn-action">Get totals</button>
+        <button id="btn-shift-totals-close" class="btn btn-outline btn-action">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Shift: Reconcile Modal ==================== -->
+  <div id="shift-reconcile-modal" class="overlay hidden">
+    <div class="overlay-content modal-sm">
+      <h3 class="overlay-title">Reconcile</h3>
+      <p id="shift-reconcile-hint" class="receipt-hint"></p>
+      <div id="shift-reconcile-result" class="refund-result hidden"></div>
+      <div id="shift-reconcile-body" class="totals-body hidden"></div>
+      <div class="overlay-actions">
+        <button id="btn-shift-reconcile-confirm" class="btn btn-primary btn-action">Reconcile</button>
+        <button id="btn-shift-reconcile-cancel" class="btn btn-outline btn-action">Cancel</button>
+        <button id="btn-shift-reconcile-close" class="btn btn-outline btn-action hidden">Close</button>
       </div>
     </div>
   </div>

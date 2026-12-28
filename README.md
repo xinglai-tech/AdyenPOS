@@ -40,6 +40,10 @@ model; before that nothing is assumed.
 | **API log** | Shows or hides the raw request/response panel. |
 | **Receipt** | Receipt logo and the QR code printed at the bottom. Both persist on the server. |
 | **Loyalty** | Read a card to match a member, see the points discount applied to the basket, then pay. Members are managed from the dialog's **User management** button. |
+| **Login** | Sends a `LoginRequest` to the active terminal with a shift number and operator ID (both pre-filled with random values). A banner across the top shows who is logged in for as long as the login stands. Does not authenticate anyone. The three buttons below stay disabled until the active terminal has a login. |
+| **Logoff** | Sends a `LogoutRequest` to the active terminal and takes the banner down. |
+| **Get totals** | `GetTotalsRequest`: totals of the current reconciliation period, broken down by operator and shift, optionally filtered to one operator ID. The period stays open. |
+| **Reconcile** | `ReconciliationRequest` with `SaleReconciliation`: shows the totals of the current period and starts a new one. Asks first, because it cannot be undone. |
 
 **Sync / Async** — how a payment is reported.
 
