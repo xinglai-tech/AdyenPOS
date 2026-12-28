@@ -750,6 +750,19 @@ async function shiftRequest(category, body, label, timeoutMs = ADYEN_UNATTENDED_
   };
 }
 
+// The operator and shift a payment is filed under. The Adyen page on logging in
+// says the terminal keeps these from the login and applies them from then on; in
+// practice a payment that does not name them itself came back from GetTotals
+// under no operator at all, so filtering by the logged-in operator found nothing.
+// Sending them in SaleData does not depend on which of the two is right.
+function shiftSaleData(poiId) {
+  const login = terminalLogins.get(poiId);
+  return {
+    ...(login?.operatorId ? { OperatorID: login.operatorId } : {}),
+    ...(login?.shiftNumber ? { ShiftNumber: login.shiftNumber } : {})
+  };
+}
+
 function shiftError(res, err) {
   res.status(500).json({ error: err.message, code: err.code });
 }
@@ -1946,7 +1959,8 @@ app.post('/api/payment', async (req, res) => {
           SaleTransactionID: {
             TransactionID: transactionId,
             TimeStamp: timestamp
-          }
+          },
+          ...shiftSaleData(header.POIID)
         },
         PaymentTransaction: {
           AmountsReq: {
@@ -2235,7 +2249,8 @@ app.post('/api/refund/unreferenced', async (req, res) => {
           SaleTransactionID: {
             TransactionID: uuidv4(),
             TimeStamp: new Date().toISOString()
-          }
+          },
+          ...shiftSaleData(unrefHeader.POIID)
         },
         PaymentTransaction: {
           AmountsReq: {
